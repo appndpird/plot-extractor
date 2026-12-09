@@ -891,8 +891,102 @@ def _robust_line(t, y, w):
 # ---------------------------------------------------------------------------
 # main entry
 # ---------------------------------------------------------------------------
+def _grow(p, lo, hi, level, bridge):
+    """from bins [lo, hi) grow outward while p >= level, crossing dips of at most
+    bridge bins. Returns (lo, hi)."""
+    ok = np.nan_to_num(p, nan=0.0) >= level
+    n = len(p)
+    i, miss, best = lo, 0, lo
+    while i > 0 and miss <= bridge:
+        i -= 1
+        if ok[i]:
+            best, miss = i, 0
+        else:
+            miss += 1
+    j, miss, bestj = hi - 1, 0, hi - 1
+    while j < n - 1 and miss <= bridge:
+        j += 1
+        if ok[j]:
+            bestj, miss = j, 0
+        else:
+            miss += 1
+    return best, bestj + 1
+
+
+def _crop_positions(F, plots, O, ah, ch, a0, c0, L, W, gap_a, gap_c, row_pitch, log):
+    """Centre every plot on its own crop (the crop / soil mask, Otsu on ExG), keeping
+    the plot's size. The layout fixes which plot is where and how big; the crop finds
+    the exact place (York 2026: error along the rows 8.6 -> 5.6 cm). Used only where a
+    plot holds a clear crop patch, and only for moves up to half the gap to the
+    neighbouring plot (larger: uneven crop, the layout is kept). At seedling stages (a few %
+    green) there is no usable crop patch and the layout is kept unchanged.
+    Changes plots in place; returns the number of plots moved."""
+    step = F["step"]
+    if "vegf" not in F:
+        F["vegf"] = F["veg"].astype(np.float32)
+    m_c = float(np.clip(0.6 * gap_c, 0.05, 0.3))
+    m_a = float(np.clip(0.6 * gap_a, 0.1, 0.8))
+    # the layout is already within a few cm; the crop only corrects it
+    lim_a = float(np.clip(0.25 * gap_a, 0.10, 0.30))
+    lim_c = float(np.clip(0.35 * gap_c, 0.05, 0.15))
+    rp = row_pitch if np.isfinite(row_pitch) and row_pitch > 0 else 0.25
+    moved = 0
+    import warnings
+    for p in plots:
+        a_c, c_c = p["centre_tf"]
+        Oc = O + (a0 + a_c) * ah + (c0 + c_c) * ch
+        V = _resample(F, Oc, ah, ch, (-L / 2 - m_a, L / 2 + m_a), (-W / 2 - m_c, W / 2 + m_c), step, "vegf")
+        ia0, ia1 = int(m_a / step), int((m_a + L) / step)
+        ic0, ic1 = int(m_c / step), int((m_c + W) / step)
+        if ia1 - ia0 < 5 or ic1 - ic0 < 5:
+            continue
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            inner = float(np.nanmean(V[ia0:ia1, ic0:ic1]))
+            mid = slice(ia0 + (ia1 - ia0) // 10, ia1 - (ia1 - ia0) // 10)
+            pc = _smooth(np.nan_to_num(np.nanmean(V[mid], axis=0)), max(1.0, 1.2 * rp / step))
+        plat_c = float(np.percentile(pc[ic0:ic1], 90))
+        # a crop patch: clearly more crop inside than noise (a few % at emergence)
+        if not np.isfinite(inner) or inner < 0.1 or plat_c < 0.15:
+            continue
+        m0 = ic0 + int(np.argmax(pc[ic0:ic1]))
+        e0, e1 = _grow(pc, m0, m0 + 1, 0.5 * plat_c, int(0.6 * rp / step))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            pa = _smooth(np.nan_to_num(np.nanmean(V[:, e0:e1], axis=1)), max(1.0, 0.2 / step))
+        plat_a = float(np.percentile(pa[ia0:ia1], 90))
+        if plat_a < 0.15:
+            continue
+        mid_a = (ia0 + ia1) // 2
+        f0, f1 = _grow(pa, mid_a, mid_a + 1, 0.4 * plat_a, int(0.4 / step))
+        da = ((f0 + f1) / 2.0) * step - m_a - L / 2
+        dc = ((e0 + e1) / 2.0) * step - m_c - W / 2
+        # a patchy plot (part of it failed or not emerged): its crop centre is not the
+        # plot centre - keep the layout's place along the rows
+        if abs((f1 - f0) * step - L) > 0.25 * L:
+            da = 0.0
+        if abs((e1 - e0) * step - W) > 0.35 * W:
+            dc = 0.0
+        if abs(da) > lim_a or abs(dc) > lim_c:
+            # uneven crop (one end thinner) rather than a misplaced plot: tested on
+            # York 2026, none of these plots was off - keep the layout, no flag
+            continue
+        a_n, c_n = a_c + da, c_c + dc
+        ring = []
+        for d_a, d_c in ((-L / 2, -W / 2), (-L / 2, W / 2), (L / 2, W / 2), (L / 2, -W / 2)):
+            Pt = O + (a0 + a_n + d_a) * ah + (c0 + c_n + d_c) * ch
+            ring.append((float(Pt[0] / F["mx"]), float(Pt[1] / F["my"])))
+        p["ring"] = ring
+        p["centre_tf"] = (float(a_n), float(c_n))
+        p["crop_move_m"] = (round(float(da), 3), round(float(dc), 3))
+        moved += 1
+    log("  %d of %d plots centred on their crop (the others: too little crop, kept in the layout)"
+        % (moved, len(plots)))
+    return moved
+
+
 def detect_plots(ortho_path, quad=None, n_ranges=0, n_cols=0, plot_w=0.0, plot_l=0.0,
-                 log=print, progress=None, cancel=None):
+                 log=print, progress=None, cancel=None, crop_position=True):
     """Find the plots of one trial.
 
     ortho_path  RGB orthomosaic (any CRS; lon/lat is handled in local metres)
@@ -1290,6 +1384,10 @@ def detect_plots(ortho_path, quad=None, n_ranges=0, n_cols=0, plot_w=0.0, plot_l
                 shift_across_m=round(float(dc), 3) if np.isfinite(dc) else None,
                 shift_along_m=round(float(da), 3) if np.isfinite(da) else None,
                 centre_tf=(float(a_use), float(c_use))))
+    n_crop = 0
+    if crop_position:
+        prog(0.94, "centring the plots on their crop")
+        n_crop = _crop_positions(F, plots, O, ah, ch, a0, c0, L, W, gap_a, gap_c, row_pitch, log)
     nr, ncol = i_hi - i_lo + 1, j_hi - j_lo + 1
     ac = np.array([p["centre_tf"][0] for p in plots]).reshape(nr, ncol)
     cc = np.array([p["centre_tf"][1] for p in plots]).reshape(nr, ncol)
@@ -1311,7 +1409,7 @@ def detect_plots(ortho_path, quad=None, n_ranges=0, n_cols=0, plot_w=0.0, plot_l
                 angle_deg=round(math.degrees(math.atan2(ah[1], ah[0])), 3),
                 direction_clarity=round(clarity, 2), continuous=continuous,
                 step_m=round(step, 4), green_share=round(F["cover"], 4),
-                n_flagged=n_flag, seconds=round(time.time() - t0, 1))
+                n_flagged=n_flag, crop_centred=int(n_crop), seconds=round(time.time() - t0, 1))
     prog(1.0, "done")
     log("  %d plots, %.3f m wide x %.3f m long; %d to check (confidence < %.1f); %.1f s"
         % (len(plots), W, L, n_flag, FLAG_BELOW, info["seconds"]))

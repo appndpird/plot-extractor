@@ -335,19 +335,29 @@ def build_grid_designer(parent, on_saved=None, log=print, ortho_path='',
     # Notebook there is nothing to close, so it stays None.
     st = {'msg': '', 'suppress_dialogs': False, 'close_cb': None}
 
-    order_var = tk.StringVar(value='BL -> BR -> TR -> TL')
-    pan_mode = tk.BooleanVar(value=False)
+    # 2026.12.07: one click order, TL -> TR -> BR -> BL (clockwise from top-left)
+    order_var = tk.StringVar(value='TL -> TR -> BR -> BL')
+    pan_mode = tk.BooleanVar(value=False)     # kept for old callers; Space / right drag pan
     fit_var = tk.BooleanVar(value=True)
-    v_ranges = tk.StringVar(value='10')
-    v_rows = tk.StringVar(value='20')
-    v_pw = tk.StringVar(value='1.00')
-    v_pl = tk.StringVar(value='4.00')
-    v_grow = tk.StringVar(value='0.20')
-    v_grange = tk.StringVar(value='0.50')
-    v_crop = tk.StringVar(value='0')          # crop (seeder) rows inside each plot
+    # every layout field starts "not set" (empty). Ranges and plots per range are needed
+    # for a grid from the corners; plot size and gaps are worked out from the corners
+    # when not set. Auto-detect fills the empty ones (shown as "found").
+    v_ranges = tk.StringVar(value='')
+    v_rows = tk.StringVar(value='')
+    v_pw = tk.StringVar(value='')
+    v_pl = tk.StringVar(value='')
+    v_grow = tk.StringVar(value='')
+    v_grange = tk.StringVar(value='')
+    v_crop = tk.StringVar(value='')          # crop (seeder) rows inside each plot
     v_epsg = out_epsg_var if out_epsg_var is not None else tk.StringVar(value='7850')
-    v_mine = tk.BooleanVar(value=False)       # Auto-detect: use the counts/sizes above
-    det = {'result': None, 'running': False}  # last Auto-detect result (grid came from it)
+    v_mine = tk.BooleanVar(value=False)       # unused since 12.07 (typed fields are always used)
+    v_auto = tk.BooleanVar(value=True)        # Auto-detect when the 4th corner is placed
+    det = {'result': None, 'running': False, 'cancel': False}
+    FIELDS = (('ranges', v_ranges, int), ('rows', v_rows, int), ('plot_w', v_pw, float),
+              ('plot_l', v_pl, float), ('gap_row', v_grow, float), ('gap_range', v_grange, float),
+              ('crop', v_crop, int))
+    found = set()                             # fields filled by Auto-detect (not typed)
+    setting = {'v': False}
 
     def _err(title, msg):
         """Report a failure through both sinks; dialogs are skippable so the
@@ -369,12 +379,108 @@ def build_grid_designer(parent, on_saved=None, log=print, ortho_path='',
 
     def _num(var, default, cast=float):
         try:
-            return cast(str(var.get()).strip())
+            return cast(float(str(var.get()).strip()))
         except (ValueError, TypeError):
             return default
 
+    def _opt(key, typed_only=False):
+        """A layout field's value, or None when it is not set (empty / not a number).
+        typed_only: None also for values Auto-detect filled in."""
+        for k_, var, cast in FIELDS:
+            if k_ == key:
+                if typed_only and key in found:
+                    return None
+                v = _num(var, None, cast)
+                if v is None or (cast is int and v <= 0) or v < 0:
+                    return None
+                return v
+        return None
+
+    def _set_found(key, value):
+        for k_, var, cast in FIELDS:
+            if k_ == key:
+                setting['v'] = True
+                try:
+                    var.set(('%d' % value) if cast is int else ('%.3f' % value))
+                finally:
+                    setting['v'] = False
+                found.add(key)
+
+    def _on_field(key):
+        if not setting['v']:
+            found.discard(key)            # typed by the user
+        style_fields()
+        show_layout()
+
+    def clear_fields():
+        setting['v'] = True
+        try:
+            for _k, var, _c in FIELDS:
+                var.set('')
+        finally:
+            setting['v'] = False
+        found.clear()
+        style_fields()
+        show_layout()
+        say("Fields cleared: Ranges and Plots per range are needed for a grid from the corners; "
+            "plot size and gaps are optional (from the corners). Auto-detect (D) finds them all.")
+
+    def _forget_found():
+        """New corners: the values Auto-detect found for the old ones go."""
+        setting['v'] = True
+        try:
+            for k_, var, _c in FIELDS:
+                if k_ in found:
+                    var.set('')
+        finally:
+            setting['v'] = False
+        found.clear()
+        style_fields()
+
+    def resolved_layout():
+        """(plot_w, plot_l, gap_row, gap_range, stretch, notes) with every value not set
+        worked out from the 4 corners: along an edge, span = n x plot + (n - 1) x gap, so
+        one unknown follows from the other; with both unknown the plots fill the edge
+        without a gap. Anything taken from the corners implies stretch mode."""
+        quad = ordered_corners()
+        n_r, n_c = _opt('ranges'), _opt('rows')
+        if quad is None or not n_r or not n_c:
+            return None
+        bl, br, tr, tl = [(p[0] * src['mpx'], p[1] * src['mpy']) for p in quad]
+        d = lambda a, b: math.hypot(a[0] - b[0], a[1] - b[1])
+        span_w = (d(bl, br) + d(tl, tr)) / 2.0
+        span_l = (d(bl, tl) + d(br, tr)) / 2.0
+        notes = []
+        derived = [False]
+
+        def solve(span, n, size, gap, name_s, name_g):
+            if size is not None and gap is not None:
+                return size, gap
+            derived[0] = True
+            if size is None and gap is None:
+                size, gap = span / n, 0.0
+                notes.append("%s %.2f m (corners / %d, no %s)" % (name_s, size, n, name_g))
+            elif size is None:
+                size = (span - (n - 1) * gap) / n
+                if size <= 0.02:
+                    raise ValueError("The %s of %.2f m x %d is longer than the clicked edge (%.2f m): no "
+                                     "room is left for the plots." % (name_g, gap, n - 1, span))
+                notes.append("%s %.2f m (from the corners)" % (name_s, size))
+            else:
+                gap = (span - n * size) / (n - 1) if n > 1 else 0.0
+                if gap < -0.02 * size:
+                    raise ValueError("%d plots of %.2f m are longer than the clicked edge (%.2f m)."
+                                     % (n, size, span))
+                gap = max(gap, 0.0)
+                notes.append("%s %.2f m (from the corners)" % (name_g, gap))
+            return size, gap
+
+        pw, gr = solve(span_w, n_c, _opt('plot_w'), _opt('gap_row'), "plot width", "gap between plots")
+        pl, gb = solve(span_l, n_r, _opt('plot_l'), _opt('gap_range'), "plot length", "gap between ranges")
+        return pw, pl, gr, gb, bool(fit_var.get() or derived[0]), notes
+
     def labels():
-        return CLICK_ORDERS.get(order_var.get(), ('BL', 'BR', 'TR', 'TL'))
+        return CLICK_ORDERS.get(order_var.get(), ('TL', 'TR', 'BR', 'BL'))
 
     def ordered_corners():
         """The 4 clicked points remapped to BL, BR, TR, TL, or None."""
@@ -526,8 +632,7 @@ def build_grid_designer(parent, on_saved=None, log=print, ortho_path='',
                    order_var.get(), len(grid), T['scale']))
         if st['msg']:
             base = st['msg'] + "   |   " + base
-        return base + ("   |   wheel=zoom · Space/MMB/arrows=pan · "
-                       "left-click=corner · right-click=undo corner")
+        return base
 
     def say(msg):
         st['msg'] = msg
@@ -589,6 +694,9 @@ def build_grid_designer(parent, on_saved=None, log=print, ortho_path='',
             k['v'] = src['mpy'] / src['mpx'] if src['mpx'] else 1.0
             del corners[:]
             del grid[:]
+            det['result'] = None
+            _forget_found()
+            show_layout()
             if dt > SLOW_READ_S:
                 log("Hint: that ortho took %.1fs to read for display — it is "
                     "probably striped with no overviews. Building overviews "
@@ -610,24 +718,41 @@ def build_grid_designer(parent, on_saved=None, log=print, ortho_path='',
     # ---- corner picking --------------------------------------------------
     def add_corner(wx, wy):
         if len(corners) >= 4:
-            say("Already have 4 corners — clear or undo one first")
+            say("Already have 4 corners — drag one to move it, right-click removes the last, "
+                "Esc clears them")
             return
         corners.append((wx, wy))
         lab = labels()
-        say("Corner %d (%s) placed" % (len(corners), lab[len(corners) - 1]))
+        if len(corners) < 4:
+            say("Corner %d (%s) placed - next: %s" % (len(corners), lab[len(corners) - 1],
+                                                    lab[len(corners)]))
+        else:
+            _forget_found()
+            say("4 corners placed" + (" - Auto-detect is finding the plots …" if
+                                      (v_auto.get() and src['path']) else
+                                      " - set Ranges and Plots per range and Preview (G), or Auto-detect (D)"))
+        show_layout()
         redraw()
+        if len(corners) == 4 and v_auto.get() and src['path'] and not det['running']:
+            frame.after(50, auto_detect)
 
     def undo_corner():
         if corners:
             corners.pop()
             del grid[:]
+            det['result'] = None
+            _forget_found()
             say("Removed the last corner")
+        show_layout()
         redraw()
 
     def clear_corners():
         del corners[:]
         del grid[:]
-        say("Corners cleared")
+        det['result'] = None
+        _forget_found()
+        say("Corners cleared - click the trial corners TL → TR → BR → BL")
+        show_layout()
         redraw()
 
     # ---- grid build ------------------------------------------------------
@@ -635,31 +760,35 @@ def build_grid_designer(parent, on_saved=None, log=print, ortho_path='',
         """Generate plots from the current corners + parameters, or None."""
         quad = ordered_corners()
         if quad is None:
-            _err("Preview grid", "Click all 4 trial corners first.")
+            _err("Preview grid", "Click all 4 trial corners first (TL → TR → BR → BL).")
+            return None
+        if not _opt('ranges') or not _opt('rows'):
+            _err("Preview grid", "A grid from the 4 corners needs the number of plots: set 'Ranges' "
+                                 "and 'Plots per range'.\n\nPlot width / length and the gaps can stay "
+                                 "empty (they are then taken from the corners). Auto-detect (D) finds "
+                                 "the counts itself.")
             return None
         try:
+            pw, pl, gr, gb, stretch, _notes = resolved_layout()
             plots = generate_grid_from_corners(
-                quad,
-                _num(v_ranges, 10, int), _num(v_rows, 20, int),
-                _num(v_pw, 1.0), _num(v_pl, 4.0),
-                _num(v_grow, 0.2), _num(v_grange, 0.5),
-                fit_to_corners=bool(fit_var.get()),
-                mpx=src['mpx'], mpy=src['mpy'])
+                quad, _opt('ranges'), _opt('rows'), pw, pl, gr, gb,
+                fit_to_corners=stretch, mpx=src['mpx'], mpy=src['mpy'])
         except Exception as e:
             _err("Preview grid", "Could not build the grid:\n%s" % e)
             return None
         return plots
 
     def crop_n():
-        try:
-            return max(0, int(float(v_crop.get() or 0)))
-        except ValueError:
-            return 0
+        return _opt('crop') or 0
 
     def _along():
         # crop rows run along the plot LENGTH (p0 -> p3): the long side unless the
         # plots are wider than long
-        return 'long' if _num(v_pl, 4.0) >= _num(v_pw, 1.0) else 'short'
+        try:
+            pw, pl = resolved_layout()[:2]
+        except Exception:
+            pw, pl = _opt('plot_w') or 1.0, _opt('plot_l') or 4.0
+        return 'long' if pl >= pw else 'short'
 
     def crop_lines():
         n = crop_n()
@@ -684,9 +813,10 @@ def build_grid_designer(parent, on_saved=None, log=print, ortho_path='',
             ws.append(w)
             ls.append(l)
         n = crop_n()
+        stretch = resolved_layout()[4]
         say("%d plots — mean plot %.3f m wide x %.3f m long (%s)%s"
             % (len(plots), sum(ws) / len(ws), sum(ls) / len(ls),
-               'stretched to corners' if fit_var.get() else 'exact metres',
+               'stretched to corners' if stretch else 'exact metres',
                ("; %d crop rows per plot at %.2f cm (width / rows)"
                 % (n, 100.0 * sum(ws) / len(ws) / n)) if n else ''))
         redraw()
@@ -700,19 +830,20 @@ def build_grid_designer(parent, on_saved=None, log=print, ortho_path='',
         del grid[:]
         grid.extend(res['plots'])
         det['result'] = res
-        if not v_mine.get():
-            v_ranges.set(str(info['n_ranges']))
-            v_rows.set(str(info['n_cols']))
-            v_pw.set('%.3f' % info['plot_w'])
-            v_pl.set('%.3f' % info['plot_l'])
-            v_grow.set('%.3f' % info['gap_across'])
-            v_grange.set('%.3f' % info['gap_along'])
-            if info.get('crop_rows'):
-                v_crop.set(str(info['crop_rows']))
-        # the trial corners in the current click order (BL BR TR TL from the detector)
+        # what was found goes into the fields that were not typed (typed ones were used)
+        for key, val in (('ranges', info['n_ranges']), ('rows', info['n_cols']),
+                         ('plot_w', info['plot_w']), ('plot_l', info['plot_l']),
+                         ('gap_row', max(0.0, info['gap_across'])),
+                         ('gap_range', max(0.0, info['gap_along'])),
+                         ('crop', info.get('crop_rows') or 0)):
+            if _opt(key, typed_only=True) is None and val:
+                _set_found(key, val)
+        style_fields()
+        # the trial corners in the click order (BL BR TR TL from the detector)
         by = dict(zip(('BL', 'BR', 'TR', 'TL'), res['quad']))
         del corners[:]
         corners.extend(by[k] for k in labels())
+        show_layout()
         n_chk = info['n_flagged']
         say("Auto-detect: %d plots (%d ranges x %d), %.2f x %.2f m%s; %d to check (orange) "
             "- %.0f s. Save & use, then step through them in 1b (Next to check)."
@@ -726,37 +857,42 @@ def build_grid_designer(parent, on_saved=None, log=print, ortho_path='',
         clicked, only inside them (recommended: other trials stay out and the
         numbering starts at BL). Runs in a thread; wait=True blocks (tests)."""
         if det['running']:
+            det['cancel'] = True                  # the button is "Cancel" while running
+            say("Auto-detect: cancelling …")
             return None
         if not src['path']:
             _err("Auto-detect", "Load the orthomosaic first.")
             return None
         quad = ordered_corners()
         if corners and quad is None:
-            _err("Auto-detect", "Click all 4 trial corners, or clear them (Esc) to "
-                                "search the whole orthomosaic.")
+            _err("Auto-detect", "Click all 4 trial corners (TL → TR → BR → BL), or clear them "
+                                "(Esc) to search the whole orthomosaic.")
             return None
-        kw = {}
-        if v_mine.get():
-            kw = dict(n_ranges=_num(v_ranges, 0, int), n_cols=_num(v_rows, 0, int),
-                      plot_w=_num(v_pw, 0.0), plot_l=_num(v_pl, 0.0))
+        # the fields the user typed are used; the empty (or found) ones are found
+        kw = dict(n_ranges=_opt('ranges', True) or 0, n_cols=_opt('rows', True) or 0,
+                  plot_w=_opt('plot_w', True) or 0.0, plot_l=_opt('plot_l', True) or 0.0)
+        kw = {k_: v for k_, v in kw.items() if v}
         import queue
         import threading
         q = queue.Queue()
+        det['cancel'] = False
 
         def work():
             import plot_detect
             try:
                 r = plot_detect.detect_plots(
                     src['path'], quad, log=lambda m: q.put(('log', m)),
-                    progress=lambda f, m: q.put(('prog', (f, m))), **kw)
+                    progress=lambda f, m: q.put(('prog', (f, m))),
+                    cancel=lambda: det['cancel'], **kw)
                 q.put(('done', r))
             except Exception as e:                       # DetectError says what to do
                 q.put(('error', str(e)))
 
         det['running'] = True
-        btns["Auto-detect plots"].state(['disabled'])
-        say("Auto-detect: reading the orthomosaic%s..."
-            % (" inside the 4 corners" if quad else " (no corners: the whole image)"))
+        btns["Auto-detect plots"].configure(text="Cancel auto-detect")
+        say("Auto-detect: reading the orthomosaic%s%s..."
+            % (" inside the 4 corners" if quad else " (no corners: the whole image)",
+               (" using your " + ", ".join(sorted(kw))) if kw else ""))
         th = threading.Thread(target=work, daemon=True)
         th.start()
         out = {}
@@ -774,13 +910,17 @@ def build_grid_designer(parent, on_saved=None, log=print, ortho_path='',
                     status.config(text=status_text())
                 else:
                     det['running'] = False
-                    btns["Auto-detect plots"].state(['!disabled'])
+                    btns["Auto-detect plots"].configure(text="Auto-detect plots")
                     if kind == 'done':
                         out['r'] = val
                         _apply_detection(val)
+                    elif val == 'cancelled':
+                        say("Auto-detect cancelled")
                     else:
                         out['err'] = val
-                        _err("Auto-detect", val)
+                        _err("Auto-detect", val + "\n\nTry: type the number of ranges / plots per "
+                                                  "range (and the plot size) and press Auto-detect "
+                                                  "again, or Preview (G) a grid from the corners.")
                     return
             frame.after(150, poll)
         if wait:
@@ -879,96 +1019,166 @@ def build_grid_designer(parent, on_saved=None, log=print, ortho_path='',
         return path
 
     # ---- mouse / keys ----------------------------------------------------
+    # left click = place the next corner; drag a corner = move it; drag elsewhere =
+    # pan; right click = remove the last corner; right / middle drag = pan; wheel = zoom
+    def corner_at(sx, sy):
+        for i, (x, y) in enumerate(corners):
+            px, py = w2s(x, y)
+            if abs(px - sx) <= 9 and abs(py - sy) <= 9:
+                return i
+        return None
+
     def on_press(e):
         cv.focus_set()
         if pan_mode.get() or space_held['v']:
             drag['kind'] = 'pan'
             drag['last'] = (e.x, e.y)
             return
-        wx, wy = s2w(e.x, e.y)
-        add_corner(wx, wy)
+        ci = corner_at(e.x, e.y)
+        if ci is not None:
+            drag['kind'] = 'corner'
+            drag['ci'] = ci
+            drag['moved'] = False
+            return
+        drag['kind'] = 'click'                 # a click places a corner, a drag pans
+        drag['last'] = (e.x, e.y)
+        drag['start'] = (e.x, e.y)
 
     def on_motion(e):
-        if drag['kind'] == 'pan' and drag['last']:
+        kd = drag['kind']
+        if kd == 'click' and math.hypot(e.x - drag['start'][0], e.y - drag['start'][1]) > 4:
+            drag['kind'] = kd = 'pan'
+        if kd == 'pan' and drag['last']:
             lx, ly = drag['last']
             T['ox'] += e.x - lx
             T['oy'] += e.y - ly
             drag['last'] = (e.x, e.y)
             redraw()
+        elif kd == 'corner':
+            corners[drag['ci']] = s2w(e.x, e.y)
+            drag['moved'] = True
+            redraw()
 
-    def on_release(_e):
+    def on_release(e):
+        kd = drag['kind']
         drag['kind'] = None
+        if kd == 'click':
+            wx, wy = s2w(e.x, e.y)
+            add_corner(wx, wy)
+        elif kd == 'corner' and drag.get('moved'):
+            if grid:
+                del grid[:]
+                det['result'] = None
+            _forget_found()
+            show_layout()
+            say("Corner %s moved - Preview (G) or Auto-detect (D) again" % labels()[drag['ci']])
+            redraw()
 
     def on_mmb(e):
+        cv.focus_set()
         drag['kind'] = 'pan'
         drag['last'] = (e.x, e.y)
+        drag['start'] = (e.x, e.y)
+
+    def on_rmb_release(e):
+        drag['kind'] = None
+        st0 = drag.get('start') or (e.x, e.y)
+        if e.num == 3 and math.hypot(e.x - st0[0], e.y - st0[1]) <= 4:
+            undo_corner()                       # a right click (no drag) removes a corner
 
     def on_wheel(e):
         zoom_at(e.x, e.y, 1.2 if e.delta > 0 else 1 / 1.2)
 
-    # ---- toolbar (each tool shows its keyboard shortcut underneath) ------
+    # ---- toolbar: only what the mouse / keys cannot do ---------------------
     btns = {}
 
-    def tool(label, short, cmd, w=13):
-        f = ttk.Frame(bar)
-        f.pack(side='left', padx=3)
-        b = ttk.Button(f, text=label, command=cmd, width=w)
-        b.pack()
-        ttk.Label(f, text=short, foreground='#888',
-                  font=('Segoe UI', 7)).pack()
+    def tool(label, cmd, w=None):
+        b = ttk.Button(bar, text=label, command=cmd, width=w)
+        b.pack(side='left', padx=3)
         btns[label] = b
         return b
 
-    tool("Load orthomosaic...", "Ctrl+O", lambda: load_ortho(), w=18)
-    of = ttk.Frame(bar)
-    of.pack(side='left', padx=(8, 3))
-    ttk.Combobox(of, textvariable=order_var, width=20, state='readonly',
-                 values=list(CLICK_ORDERS.keys())).pack()
-    ttk.Label(of, text="click order", foreground='#888',
-              font=('Segoe UI', 7)).pack()
-    pf = ttk.Frame(bar)
-    pf.pack(side='left', padx=3)
-    ttk.Checkbutton(pf, text="Pan mode (else place corners)",
-                    variable=pan_mode).pack()
-    ttk.Label(pf, text="P · Space / MMB", foreground='#888',
-              font=('Segoe UI', 7)).pack()
-    tool("Undo corner", "Ctrl+Z", undo_corner, w=11)
-    tool("Clear corners", "Esc", clear_corners, w=12)
-    tool("Fit view", "F", lambda: (fit(), redraw()), w=8)
-    tool("Auto-detect plots", "D", lambda: auto_detect(), w=16)
-    tool("Preview grid", "G", preview, w=11)
-    tool("Save shapefile", "Ctrl+S", lambda: save(False), w=13)
-    tool("Save & use", "S", lambda: save(True), w=10)
+    tool("Load orthomosaic…", lambda: load_ortho())
+    ttk.Label(bar, text="  Click the trial corners:  TL → TR → BR → BL  (clockwise from top-left)",
+              foreground='#0c4a7a', font=('Segoe UI', 9, 'bold')).pack(side='left', padx=(6, 10))
+    tool("Auto-detect plots", lambda: auto_detect(), w=18)
+    ttk.Checkbutton(bar, text="when the 4th corner is placed", variable=v_auto).pack(side='left')
+    tool("Preview grid", preview)
+    tool("Save & use", lambda: save(True))
 
-    # ---- parameters panel ------------------------------------------------
-    def field(label, var, width=6):
-        f = ttk.Frame(params)
-        f.pack(side='left', padx=(0, 10))
-        ttk.Label(f, text=label, font=('Segoe UI', 8)).pack(anchor='w')
-        ttk.Spinbox(f, textvariable=var, from_=0, to=100000, increment=0.1,
-                    width=width).pack(anchor='w')
+    # ---- trial layout: * = needed for a grid from the corners; empty = not set ----
+    lab_w = {}
 
-    field("Ranges (count)", v_ranges)
-    field("Plots per range (count)", v_rows)
-    field("Plot width across crop rows (m)", v_pw)
-    field("Plot length along crop rows (m)", v_pl)
-    field("Gap between plots in a range (m)", v_grow)
-    field("Gap between ranges (m)", v_grange)
-    fcr = ttk.Frame(params)
-    fcr.pack(side='left', padx=(0, 10))
-    ttk.Label(fcr, text="Crop rows per plot (0 = none)", font=('Segoe UI', 8)).pack(anchor='w')
-    ttk.Spinbox(fcr, textvariable=v_crop, from_=0, to=60, increment=1, width=5,
-                command=lambda: redraw()).pack(anchor='w')
-    fck = ttk.Frame(params)
-    fck.pack(side='left', padx=(4, 0))
-    ttk.Checkbutton(fck, text="Stretch grid to fit the 4 clicked corners",
-                    variable=fit_var).pack(anchor='w')
-    ttk.Checkbutton(fck, text="Auto-detect: use my counts and sizes",
-                    variable=v_mine).pack(anchor='w')
+    def field(key, label, var, col, row):
+        ttk.Label(params, text=label, font=('Segoe UI', 8)).grid(row=row, column=col, sticky='e',
+                                                                   padx=(8, 3))
+        sp = ttk.Spinbox(params, textvariable=var, from_=0, to=100000,
+                         increment=1 if key in ('ranges', 'rows', 'crop') else 0.05, width=7)
+        sp.grid(row=row, column=col + 1, sticky='w')
+        lw = ttk.Label(params, text='', font=('Segoe UI', 7))
+        lw.grid(row=row, column=col + 2, sticky='w', padx=(2, 6))
+        lab_w[key] = lw
+        var.trace_add('write', lambda *_a, k_=key: _on_field(k_))
+
+    field('ranges', "Ranges *", v_ranges, 0, 0)
+    field('rows', "Plots per range *", v_rows, 0, 1)
+    field('plot_w', "Plot width, across rows (m)", v_pw, 3, 0)
+    field('plot_l', "Plot length, along rows (m)", v_pl, 3, 1)
+    field('gap_row', "Gap between plots (m)", v_grow, 6, 0)
+    field('gap_range', "Gap between ranges (m)", v_grange, 6, 1)
+    field('crop', "Crop rows per plot", v_crop, 9, 0)
     fe = ttk.Frame(params)
-    fe.pack(side='left', padx=(14, 0))
-    ttk.Label(fe, text="Save in CRS (EPSG)", font=('Segoe UI', 8)).pack(anchor='w')
-    ttk.Entry(fe, textvariable=v_epsg, width=8).pack(anchor='w')
+    fe.grid(row=1, column=9, columnspan=3, sticky='w', padx=(8, 0))
+    ttk.Label(fe, text="Save in EPSG", font=('Segoe UI', 8)).pack(side='left')
+    ttk.Entry(fe, textvariable=v_epsg, width=6).pack(side='left', padx=(3, 0))
+    ttk.Button(params, text="Clear all fields", command=clear_fields).grid(row=0, column=12, padx=(10, 0),
+                                                                          sticky='w')
+    ttk.Checkbutton(params, text="Stretch grid to fit the 4 corners", variable=fit_var,
+                    command=lambda: show_layout()).grid(row=1, column=12, padx=(10, 0), sticky='w')
+    layout_lbl = ttk.Label(params, text='', foreground='#355', font=('Segoe UI', 8))
+    layout_lbl.grid(row=2, column=0, columnspan=13, sticky='w', padx=(8, 0), pady=(2, 0))
+
+    def style_fields():
+        for key, lw in lab_w.items():
+            if key in found:
+                lw.config(text='found', foreground='#1565c0')
+            elif _opt(key) is None:
+                lw.config(text='not set', foreground='#999')
+            else:
+                lw.config(text='', foreground='#999')
+
+    def show_layout():
+        """What 'Preview grid' would build now, with the values taken from the corners."""
+        try:
+            if len(corners) < 4:
+                t = ("Click the 4 trial corners (TL → TR → BR → BL): Auto-detect then finds the ranges, "
+                     "plots, plot size, gaps and crop rows. Or set Ranges * and Plots per range * - "
+                     "the plot size and gaps are optional (taken from the corners).")
+            elif not _opt('ranges') or not _opt('rows'):
+                t = ("Corners set. Ranges * and Plots per range * are needed for a grid from the corners - "
+                     "or press Auto-detect (D), which finds them.")
+            else:
+                pw, pl, gr, gb, stretch, notes = resolved_layout()
+                t = ("Grid: %d ranges × %d plots · plot %.2f × %.2f m · gaps %.2f / %.2f m · %s%s"
+                     % (_opt('ranges'), _opt('rows'), pw, pl, gr, gb,
+                        'stretched to the corners' if stretch else 'exact metres',
+                        ("  ·  from the corners: " + "; ".join(notes)) if notes else ''))
+                if crop_n():
+                    t += "  ·  %d crop rows, %.1f cm apart" % (crop_n(), 100.0 * pw / crop_n())
+        except Exception as ex:
+            t = "Layout: %s" % ex
+        layout_lbl.config(text=t)
+
+    style_fields()
+
+    # ---- mouse & keyboard help (bottom) ----
+    tk.Label(frame, anchor='w', justify='left', fg='#556', font=('Segoe UI', 8), padx=6, pady=1,
+             text=("Mouse: left click = place the next corner · drag a corner = move it · drag the image "
+                   "= pan · right click = remove the last corner · right / middle drag = pan · wheel = zoom\n"
+                   "Keys: D = Auto-detect · G = Preview grid · S = Save & use · Ctrl+S = save only · "
+                   "Ctrl+O = load ortho · Ctrl+Z = remove last corner · Esc = clear corners · F = fit · "
+                   "arrows = pan · Space+drag = pan")
+             ).pack(side='bottom', fill='x', before=status)
 
     # ---- bindings (canvas-local, so an embedded tab cannot steal the host
     # window's own shortcuts; the canvas takes focus on mouse-enter) -------
@@ -976,10 +1186,10 @@ def build_grid_designer(parent, on_saved=None, log=print, ortho_path='',
     cv.bind('<ButtonPress-1>', on_press)
     cv.bind('<B1-Motion>', on_motion)
     cv.bind('<ButtonRelease-1>', on_release)
-    cv.bind('<ButtonPress-3>', lambda e: undo_corner())
-    cv.bind('<ButtonPress-2>', on_mmb)
-    cv.bind('<B2-Motion>', on_motion)
-    cv.bind('<ButtonRelease-2>', on_release)
+    for b_ in ('2', '3'):
+        cv.bind('<ButtonPress-%s>' % b_, on_mmb)
+        cv.bind('<B%s-Motion>' % b_, on_motion)
+        cv.bind('<ButtonRelease-%s>' % b_, on_rmb_release)
     cv.bind('<MouseWheel>', on_wheel)
     cv.bind('<Configure>', lambda e: redraw())
     cv.bind('<Control-o>', lambda e: load_ortho())
@@ -999,8 +1209,6 @@ def build_grid_designer(parent, on_saved=None, log=print, ortho_path='',
         cv.bind(kk, lambda e: auto_detect())
     for kk in ('<KeyPress-s>', '<KeyPress-S>'):
         cv.bind(kk, lambda e: save(True))
-    for kk in ('<KeyPress-p>', '<KeyPress-P>'):
-        cv.bind(kk, lambda e: pan_mode.set(not pan_mode.get()))
     cv.bind('<Left>', lambda e: pan_by(60, 0))
     cv.bind('<Right>', lambda e: pan_by(-60, 0))
     cv.bind('<Up>', lambda e: pan_by(0, 60))
@@ -1012,7 +1220,10 @@ def build_grid_designer(parent, on_saved=None, log=print, ortho_path='',
         vars={'order': order_var, 'pan_mode': pan_mode, 'fit': fit_var,
               'ranges': v_ranges, 'rows': v_rows, 'plot_w': v_pw,
               'plot_l': v_pl, 'gap_row': v_grow, 'gap_range': v_grange,
-              'epsg': v_epsg, 'crop_rows': v_crop, 'use_mine': v_mine},
+              'epsg': v_epsg, 'crop_rows': v_crop, 'use_mine': v_mine,
+              'auto_on_corners': v_auto},
+        clear_fields=clear_fields, resolved_layout=resolved_layout, found=found,
+        show_layout=show_layout,
         load_ortho=load_ortho, preview=preview, save=save,
         auto_detect=auto_detect, detection=det,
         build_grid=build_grid, add_corner=add_corner,
@@ -1021,8 +1232,9 @@ def build_grid_designer(parent, on_saved=None, log=print, ortho_path='',
         ordered_corners=ordered_corners, log=log)
     frame.designer = designer
 
-    say("Load an orthomosaic, then click the 4 trial corners - and Preview the grid, or "
-        "Auto-detect the plots (D)")
+    show_layout()
+    say("Load an orthomosaic, then click the 4 trial corners TL → TR → BR → BL: Auto-detect "
+        "finds the plots inside them")
     if ortho_path:
         frame.after(60, lambda: load_ortho(ortho_path))
     else:

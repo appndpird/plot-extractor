@@ -430,10 +430,13 @@ def read_plot_file(path):
 
     if ext == '.shp':
         import shapefile
-        rdr = shapefile.Reader(path)
-        fields = [f[0] for f in rdr.fields[1:]]
+        # read everything, then close: an open reader locks the .shp on Windows, and
+        # the grid editor saves over the file it is editing (2026.12.07)
+        with shapefile.Reader(path) as rdr:
+            fields = [f[0] for f in rdr.fields[1:]]
+            srs = list(rdr.iterShapeRecords())
         plots = []
-        for sr in rdr.iterShapeRecords():
+        for sr in srs:
             shp = sr.shape
             if 'POLYGON' not in shp.shapeTypeName.upper():
                 continue
@@ -3943,7 +3946,7 @@ def main():
             cfg = {}
 
     root = tk.Tk()
-    root.title("Plot Extractor 2026.11.26 — raw image per plot")
+    root.title("Plot Extractor 2026.12.07 — raw image per plot")
     root.geometry("1100x780")
     root.minsize(980, 640)
 
@@ -3973,9 +3976,11 @@ def main():
                  ).pack(side='right', padx=14, pady=8)
         tk.Label(header, text="Plot Extractor", bg='white', fg='#0c1a2b',
                  font=('Segoe UI', 14, 'bold')).pack(side='top', pady=16)
-        ttk.Separator(root, orient='horizontal').pack(side='top', fill='x')
+        _hsep = ttk.Separator(root, orient='horizontal')
+        _hsep.pack(side='top', fill='x')
+        root._banner = (header, _hsep)
     except Exception:
-        pass    # logos are cosmetic — never block the app
+        root._banner = ()   # logos are cosmetic — never block the app
 
     # Tabs, numbered in workflow order. The plot grid made in tab 1a or edited in
     # tab 1b is the "current grid": tabs 3a and 3b use it by default, and either can
@@ -3998,9 +4003,8 @@ def main():
     nb_grid.pack(fill='both', expand=True, padx=2, pady=2)
     tab_grid = ttk.Frame(nb_grid)
     tab_edit = ttk.Frame(nb_grid)
-    tab_rows = ttk.Frame(nb_grid)
-    for _t, _name in ((tab_grid, "1a  Generate grid"), (tab_edit, "1b  Edit grid"),
-                      (tab_rows, "1c  Review crop rows")):
+    tab_rows = tab_edit               # 2026.12.07: the crop rows are edited in 1b
+    for _t, _name in ((tab_grid, "1a  Generate grid"), (tab_edit, "1b  Edit grid & rows")):
         nb_grid.add(_t, text=f" {_name} ")
     # tab 3: plot images from converted images (indirect) or straight from the IIQs
     nb_ext = ttk.Notebook(tab_extract_top)
@@ -4722,83 +4726,63 @@ def main():
         ttk.Label(tab_grid, text=msg, justify='left', padding=20,
                   foreground='#a00').pack(anchor='nw')
 
-    # ---- tab 1b: "Edit grid" -------------------------------------------
-    # The plot editor (move / reshape / width / length / shift / grow) on the RGB
-    # orthomosaic, plus "Correct grid to rows". Saves <grid>_edited.shp (or
-    # _refit.shp) beside the input, which is never changed, and makes it the current grid.
+    # ---- tab 1b: "Edit grid & rows" (2026.12.07) ----------------------------
+    # One mouse-driven editor for the plots and the crop rows inside them (grid_editor.py):
+    # move / resize / rotate one, several or all plots with the rows following, edit single
+    # rows or all rows of plots, undo / redo, history. Saves <grid>_edited.shp +
+    # <grid>_edited_rows.shp beside the input (never changed) and makes it the current grid.
     ed_grid = tk.StringVar(value=vars_['current_grid'].get() or vars_['plots'].get())
     if not vars_['edit_basemap'].get() and vars_['ortho_tif'].get():
         vars_['edit_basemap'].set(vars_['ortho_tif'].get())
-    ed_top = ttk.Frame(tab_edit, padding=(8, 6, 8, 0))
-    ed_top.pack(fill='x')
-    ed_top.columnconfigure(1, weight=1)
-
-    def _ed_browse(var, title, types):
-        v = filedialog.askopenfilename(title=title, filetypes=types)
-        if v:
-            var.set(os.path.normpath(v))
-    ttk.Label(ed_top, text="Plot grid *").grid(row=0, column=0, sticky='w', pady=2)
-    ttk.Entry(ed_top, textvariable=ed_grid).grid(row=0, column=1, sticky='ew', padx=6)
-    ttk.Button(ed_top, text="Browse...", command=lambda: _ed_browse(
-        ed_grid, "Plot grid to edit", [("Plot boundaries", "*.shp *.geojson *.json")])
-    ).grid(row=0, column=2)
-    ed_load_btn = ttk.Button(ed_top, text="Load grid")
-    ed_load_btn.grid(row=0, column=3, padx=(6, 0))
-    ttk.Label(ed_top, text="RGB orthomosaic").grid(row=1, column=0, sticky='w', pady=2)
-    ttk.Entry(ed_top, textvariable=vars_['edit_basemap']).grid(row=1, column=1, sticky='ew',
-                                                              padx=6)
-    ttk.Button(ed_top, text="Browse...", command=lambda: _ed_browse(
-        vars_['edit_basemap'], "RGB orthomosaic GeoTIFF (basemap)",
-        [("GeoTIFF", "*.tif *.tiff")])).grid(row=1, column=2)
-    ed_fix = ttk.Frame(ed_top)
-    ed_fix.grid(row=2, column=1, columnspan=3, sticky='w', padx=6, pady=(2, 0))
-    fixgrid_btn = ttk.Button(ed_fix, text="Correct grid to rows…")
-    fixgrid_btn.pack(side='left')
-    ttk.Label(ed_fix, text="  sown rows per plot:").pack(side='left')
-    ttk.Spinbox(ed_fix, from_=0, to=60, width=4,
-                textvariable=vars_['edit_rows']).pack(side='left')
-    ttk.Label(ed_fix, text="(0 = detect)", foreground='#666').pack(side='left', padx=4)
-    ttk.Label(ed_fix, text="    save in CRS (EPSG):").pack(side='left')
-    ttk.Entry(ed_fix, textvariable=vars_['grid_epsg'], width=7).pack(side='left')
-    ttk.Label(ed_fix, text="(default 7850)  ·  Save & use (S) writes <grid>_edited.shp; "
-                           "the input file is never changed",
-              foreground='#666').pack(side='left', padx=6)
-    ed_host = ttk.Frame(tab_edit)
-    ed_host.pack(fill='both', expand=True)
-    ed_logbox = tk.Text(tab_edit, height=4, wrap='word', state='disabled',
-                        font=('Consolas', 8))
-    ed_logbox.pack(fill='x', padx=8, pady=(2, 6))
+    ed_logbox = tk.Text(tab_edit, height=3, wrap='word', state='disabled', font=('Consolas', 8))
     editor = {'w': None}
 
     def ed_log(msg):
         msg_q.put(('edlog', str(msg)))
 
+    def _full_view(on):
+        """Editor full view: hide the banner and the editor's log, maximise the window."""
+        for wdg in getattr(root, '_banner', ()):
+            if on:
+                wdg.pack_forget()
+        if not on and getattr(root, '_banner', ()):
+            hdr, sep = root._banner
+            hdr.pack(side='top', fill='x', before=nb)
+            sep.pack(side='top', fill='x', before=nb)
+        if on:
+            ed_logbox.pack_forget()
+            try:
+                root.state('zoomed')
+            except Exception:
+                pass
+        else:
+            ed_logbox.pack(fill='x', padx=6, pady=(0, 4), side='bottom')
+
+    try:
+        from grid_editor import build_grid_editor
+        _ed = build_grid_editor(
+            tab_edit, ed_grid, vars_['edit_basemap'], vars_['grid_epsg'], vars_['edit_rows'],
+            on_saved=lambda new: set_grid(new, "edited grid", reload_editor=False),
+            log=ed_log, on_crs=follow_ortho_crs, on_fix_grid=lambda: on_fix_grid(),
+            on_full=_full_view,
+            helpers=dict(read_plot_file=read_plot_file, pick_id_field=pick_id_field,
+                         safe_name=safe_name, reproject_rings=reproject_rings,
+                         prj_wkt_for_epsg=prj_wkt_for_epsg))
+        ed_logbox.pack(fill='x', padx=6, pady=(0, 4), side='bottom')
+        _ed.pack(fill='both', expand=True)
+        editor['w'] = _ed
+        fixgrid_btn = _ed.api['fix_btn']
+    except Exception as e:
+        fixgrid_btn = ttk.Button(tab_edit)
+        ttk.Label(tab_edit, justify='left', padding=20, foreground='#a00',
+                  text=("The grid editor could not be loaded:" + NL + NL + str(e))).pack(anchor='nw')
+
     def load_editor(*_):
-        for wdg in ed_host.winfo_children():
-            wdg.destroy()
-        editor['w'] = None
-        pth = ed_grid.get().strip()
-        if not (pth and os.path.exists(pth)):
-            ttk.Label(ed_host, padding=20, foreground='#555', justify='left', text=(
-                "Choose a plot grid (made in tab 1a, or any .shp / .geojson) and press "
-                "Load grid." + NL + "Add the RGB orthomosaic to edit the plots on the "
-                "imagery.")).pack(anchor='nw')
-            return
-        w = build_plot_editor(ed_host, pth, lambda new: set_grid(new, "edited grid",
-                                                                 reload_editor=False),
-                              ed_log, embedded=True,
-                              basemap=vars_['edit_basemap'].get().strip(),
-                              out_epsg=lambda: vars_['grid_epsg'].get().strip(),
-                              on_crs=follow_ortho_crs)
-        if w is not None:
-            w.pack(fill='both', expand=True)
-            editor['w'] = w
-            ed_log(f"Editing {pth}")
-    ed_load_btn.configure(command=load_editor)
-    fixgrid_btn.configure(command=on_fix_grid)
+        if editor['w'] is not None:
+            editor['w'].api['load'](ed_grid.get().strip() or None)
 
     def set_grid(path, why="grid", reload_editor=True):
-        """Make `path` the current grid: the default of tabs 1b, 1c, 3a and 3b."""
+        """Make `path` the current grid: the default of tabs 1b, 3a and 3b."""
         vars_['current_grid'].set(path)
         vars_['plots'].set(path)
         ed_grid.set(path)
@@ -4881,19 +4865,7 @@ def main():
                       text=("The IIQ tab could not be loaded:" + NL + NL + str(e))
                       ).pack(anchor='nw')
 
-    # ---- tab 1c: "Review crop rows" ------------------------------------------
-    try:
-        from row_review import build_row_review
-        rr = build_row_review(tab_rows, get_grid=lambda: vars_['current_grid'].get().strip(),
-                              get_ortho=lambda: (vars_['edit_basemap'].get().strip()
-                                                 or vars_['ortho_tif'].get().strip()),
-                              log=log)
-        rr.pack(fill='both', expand=True)
-    except Exception as e:
-        rr = None
-        ttk.Label(tab_rows, justify='left', padding=20, foreground='#a00',
-                  text=("The crop-row review could not be loaded:" + NL + NL + str(e))
-                  ).pack(anchor='nw')
+    rr = None                         # 1c merged into 1b (2026.12.07)
 
     root.protocol("WM_DELETE_WINDOW", on_close)
     # handles for the GUI self-test; not used by the app itself
@@ -4916,7 +4888,7 @@ def _selftest():
     ok = True
     for m in ("numpy", "PIL", "PIL.ImageCms", "PIL.ImageTk", "rasterio",
               "rasterio.features", "rasterio.warp", "shapefile", "shapely.geometry",
-              "rawpy", "crop_rows", "row_review", "plot_detect", "row_detect", "tiler", "qa", "iiq"):
+              "rawpy", "crop_rows", "grid_editor", "plot_detect", "row_detect", "tiler", "qa", "iiq"):
         try:
             __import__(m); print(f"  [ok] {m}")
         except Exception as e:

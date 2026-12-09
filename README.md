@@ -11,7 +11,7 @@ rows, and checking every output against its source.
 Developed by DPIRD (Department of Primary Industries and Regional Development, Western
 Australia) for the WA node of the Australian Plant Phenomics Network (APPN).
 
-![PlotExtractor, tab 1c: crop rows detected in the orthomosaic, plot by plot](docs/images/app_rows_review.png)
+![PlotExtractor 2026.12.07, tab 1b: plots and crop rows edited with the mouse, trial view and close-up](docs/images/app_1207_edit_rows.png)
 
 **Download:** [latest release](https://github.com/appndpird/plot-extractor/releases/latest)
 (Windows 64-bit, no Python needed) · **Guide:**
@@ -61,7 +61,7 @@ single photo holds can be stitched from several photos instead.
 
 | # | Tab | What it does |
 |---|---|---|
-| 1 | **Plot Grid Generation** | **1a Generate grid**: the plot shapefile from the 4 trial corners and the layout, optionally with *Crop rows per plot* (`<grid>_rows.shp`) - or **Auto-detect plots** (D): ranges, plots per range, plot size and crop rows found in the orthomosaic, each plot with a confidence (`<grid>_detect.csv`; low ones drawn orange). **1b Edit grid**: move, reshape, grow/shrink, width / length by metres or *W % / L %*, shift; *Correct grid to rows*; **Next to check** (N) / **Checked** (K) step through the plots Auto-detect was unsure of; saves `<grid>_edited.shp` (rows follow). **1c Review crop rows**: make the row lines (fixed spacing from the count, or detected in the orthomosaic), review them plot by plot, move / add / delete / even-space rows, save. |
+| 1 | **Plot Grid Generation** | **1a Generate grid**: click the 4 trial corners (TL → TR → BR → BL) - **Auto-detect** then finds the ranges, plots per range, plot size, gaps and crop rows (each plot with a confidence, `<grid>_detect.csv`; low ones orange). Or type *Ranges* and *Plots per range*: plot size and gaps not set are taken from the corners. **1b Edit grid & rows**: one editor for the plots and the crop rows inside them, all with the mouse - move / resize / rotate one, several or all plots (rows follow), select and move / tilt / space single rows, all rows of a plot or every row; make rows (fixed spacing or detected); *Correct grid to rows*; **Next to check** (N) / **Checked** (K); undo / redo; trial view + close-up; saves `<grid>_edited.shp` + `_rows.shp` and keeps the history. |
 | 2 | **IIQ File Conversion** | Phase One IIQ raw files → TIFF (8/16 bit), GeoTIFF (georeferenced from the aligned cameras) or JPEG, with the Phase One ImageSDK. |
 | 3 | **Plot Extraction** | **3a From converted images (indirect)**: one image per plot cut from the JPEGs the project was aligned on or from frames converted in tab 2 (16-bit kept, other sizes scaled exactly), optional rectified / stitched and orthomosaic crops. **3b Direct from IIQ**: each plot's box developed from its IIQ (8/16 bit), or its raw sensor values. |
 | 4 | **Tiles Generation** | **4a Fixed ground size tiles** (metres, or native pixels); **4b Row-based tiles**: whole rows and same-size tiles along each row; **4c QA**: crops vs source, tiles vs crops, rows. |
@@ -69,13 +69,58 @@ single photo holds can be stitched from several photos instead.
 
 | | |
 |---|---|
-| ![Tab 1a](docs/images/app_tab1a.png) **1a · Generate grid** (5 crop rows per plot) | ![Tab 1b](docs/images/app_edit_pct.png) **1b · Edit grid** (W % / L %) |
+| ![Tab 1a](docs/images/app_1207_tab1a.png) **1a · Generate grid** (4 corners → Auto-detect fills the layout) | ![Tab 1b](docs/images/app_1207_edit_plots.png) **1b · Edit grid & rows** (one plot selected: resize squares, orange rotate dot) |
 | ![Tab 3a](docs/images/app_tab3a.png) **3a · From converted images** | ![Tab 3b](docs/images/app_tab3b.png) **3b · Direct from IIQ** |
 | ![Tab 4a](docs/images/app_tab4a.png) **4a · Fixed ground size tiles** | ![Tab 4b](docs/images/app_tab4b.png) **4b · Row-based tiles** |
 
 **The current grid.** The grid saved in tab 1a or 1b becomes the *current grid*: 1b
-loads it for editing, 1c reviews its rows, and tabs 3a and 3b use it by default (each can
+loads it (with its crop rows) for editing, and tabs 3a and 3b use it by default (each can
 be pointed at any other plots file with *Browse*).
+
+## New in 2026.12.07: mouse-driven grid & rows editing
+
+**Tab 1a.** The click order is fixed: **TL → TR → BR → BL** (clockwise from top-left).
+Every layout field starts *not set*. **Ranges \*** and **Plots per range \*** are what a
+grid from the corners needs; plot width / length and the gaps are optional - not set, they
+are worked out from the clicked corners (edge = n × plot + (n − 1) × gap; with neither set
+the plots fill the edge). With *Auto-detect … when the 4th corner is placed* (on by default)
+the plots are found as soon as the 4th corner is clicked and the empty fields are filled
+(marked *found*); fields you type are used by Auto-detect as given. *Clear all fields*
+resets them. The line under the fields shows what *Preview grid* will build. Buttons left:
+*Load orthomosaic*, *Auto-detect plots* (Cancel while running), *Preview grid*, *Save &
+use*; everything else is mouse or keys:
+
+| Mouse (1a) | Keys (1a) |
+|---|---|
+| left click = next corner · drag a corner = move it · drag the image = pan · right click = remove last corner · right / middle drag = pan · wheel = zoom | D = Auto-detect · G = Preview · S = Save & use · Ctrl+S = save only · Ctrl+O = load ortho · Ctrl+Z = remove last corner · Esc = clear corners · F = fit |
+
+**Tab 1b "Edit grid & rows"** (the former 1b and 1c in one). Two views that both edit:
+the trial and a **close-up** of the current plot (C), a plot list with the rows per plot
+(orange = to check, blue = unusual row count), and **Full view** (F11), which hides the
+banner, the file row and the log for the most room. The step buttons (Grow, Shrink,
+Width ±, Length ±, Shift, Step m, Zoom in / out, W % / L %) are gone - the mouse does it:
+
+| Plots mode (P) | Rows mode (R) |
+|---|---|
+| click = select · Shift/Ctrl+click = add · drag on empty ground = box select · Ctrl+A = all | click a row = select · Shift/Ctrl+click = add · double-click a plot = all its rows · box drag = the rows inside · Ctrl+A = every row |
+| drag a plot = move the selection (one, several or all) | drag = move the selected rows across their plots |
+| drag a white square = resize (Shift: about the centre, Alt: every plot on its own centre) | Shift+wheel = tilt · Ctrl+wheel = spacing (×1 % a notch) |
+| drag the orange dot = rotate (Shift: fine, Alt: every plot on its own centre) · Shift+wheel = rotate | Ctrl+click in a plot = add a row · Del = delete · E = even spacing |
+| Ctrl+drag a corner = reshape one plot · Ctrl+wheel = width ±1 cm · Alt+wheel = length ±5 cm | *Fixed rows* / *Detect rows*: the selected plots (or all) |
+| the crop rows move, turn and stretch with their plot | switching to Rows with plots selected selects all their rows |
+
+Both modes: wheel = zoom, right / middle drag or Space+drag = pan, arrows = nudge 1 cm
+(Shift 5 cm; nothing selected = pan), **Ctrl+Z / Ctrl+Y = undo / redo** (300 steps, kept
+across saves), N / Shift+N = next / previous plot to check, K = checked, PgUp / PgDn =
+previous / next plot, F = fit, S = save & use. The help lines at the bottom of each tab
+list them.
+
+**Saving and history.** *Save & use* writes `<grid>_edited.shp` (over itself when the grid
+already is an edited one) and `<grid>_edited_rows.shp`, and keeps everything in
+`<grid>_edit_history\`: every saved version and the version it replaced (timestamped
+copies) and `history.json` (when, what was done step by step, which plots were checked).
+Unsaved work is autosaved there every minute and offered back when the grid is opened
+again.
 
 **Coordinate system.** Every output is written in **EPSG:7850 (GDA2020 / MGA zone 50)** by
 default: the grids of tab 1 (reprojected from the orthomosaic's or the input file's CRS)
@@ -97,7 +142,8 @@ three hand-checked grids ([`docs/experiments/2026-11-26_plot_autodetect`](docs/e
 | York 2025, barely emerged | 36 / 36 | 6.5 cm / one plot end ~0.5 m | 0.75 | 16 | 2 s |
 
 It needs a gap between plots across the rows (bare or a green strip); for a trial drilled
-continuously across, tick *Auto-detect: use my counts and sizes* and give *Plots per range*.
+continuously across, type *Plots per range* (and the plot width) - typed fields are used
+as given, the rest is found.
 
 | ![Auto-detect, York 2026](docs/images/app_autodetect_york2026_1a.png) **1a · Auto-detect** (York 2026: 252 plots, none to check) | ![Next to check, Northam](docs/images/app_autodetect_northam_1b.png) **1b · Next to check** (Northam: the plot, its confidence and why) |
 |---|---|
@@ -149,11 +195,11 @@ User Guide chapter 10, Technical Report E8):
 
 ## Quick start
 
-1. **Tab 1a** - load the RGB orthomosaic, click the 4 trial corners, set ranges, plots per
-   range, plot size and *Crop rows per plot*, *Preview*, *Save & use*. (Or load your own
-   grid in **1b**, fine-tune, *Save & use*.)
-2. **Tab 1c** (optional) - *Make rows* (fixed spacing or detected) and page through the
-   plots to check the grid sits on the rows.
+1. **Tab 1a** - load the RGB orthomosaic, click the 4 trial corners TL → TR → BR → BL;
+   Auto-detect finds the plots and fills the layout (or type *Ranges* and *Plots per
+   range* and *Preview*). *Save & use*. (Or load your own grid in **1b**.)
+2. **Tab 1b** - check the orange plots (N / K), fix plots and rows with the mouse, *Fixed
+   rows* / *Detect rows* if needed, *Save & use*.
 3. **Tab 3a** - choose the Metashape project (.psx) and the flight's `T1_Proc\JPEG`
    folder; the grid is already filled in. Margin 0.10 m, *Masked to plot*, GeoTIFF.
    Test with *Limit* 3, then run all. For the highest quality, or the raw data with
@@ -169,7 +215,8 @@ pixel box per plot) and `candidates.csv` (every photo that sees each plot).
 ## Documentation
 
 - [User Guide (PDF)](docs/PlotExtractor_User_Guide.pdf) - every tab, step by step, with
-  screenshots, recommended settings and troubleshooting. Section 4.3: crop-row review;
+  screenshots, recommended settings and troubleshooting (the 2026.12.07 tab 1a / 1b
+  changes are in the guide's section 4 and in this README above). Section 4.3: crop rows;
   6.3.3: how tab 3b develops a plot from the IIQ; 7.5: how the rows are found; chapter 10:
   formats, georeference and data loss.
 - [Technical Report (PDF)](docs/PlotExtractor_Technical_Report.pdf) - methods and the
@@ -194,9 +241,10 @@ tabs, build `iiq_tools\p1tool.exe` with `iiq_tools\build_p1tool.bat "<ImageSDK f
 
 | Path | Contents |
 |---|---|
-| `plot_extractor.py` | Main window (tabs 1-5 and their sub-tabs), plot extraction engine, plot editor (1b) |
+| `plot_extractor.py` | Main window (tabs 1-5 and their sub-tabs), plot extraction engine |
+| `grid_editor.py` | Tab 1b, plots + crop rows editor (mouse handles, undo / redo, history, close-up) |
 | `grid_designer.py` | Tab 1a, plot grid from 4 corners, crop rows from the count |
-| `crop_rows.py`, `row_review.py` | Crop-row lines (count / detected), tab 1c review and editing |
+| `crop_rows.py` | Crop-row lines (count / detected), used by 1a and 1b |
 | `grid_refit.py` | *Correct grid to rows* (tab 1b) |
 | `iiq.py` | Tabs 2, 3b and 5: IIQ conversion, direct IIQ extraction (developed or raw sensor values), acknowledgements |
 | `iiq_tools/` | `src/p1tool.cpp` (Phase One ImageSDK helper), `build_p1tool.bat`, development presets |
